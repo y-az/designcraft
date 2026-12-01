@@ -1030,6 +1030,11 @@ fn shape_segment(
     let k_v = k * p.v_scale;
     let n = shaped.len();
     let fref = FaceRef::of(face);
+    // Cluster starts (story bytes) in logical order: a cluster ends where the next one starts.
+    let mut starts: Vec<usize> = shaped.iter().map(|g| range.start + g.cluster).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let joined_on = replacement.is_none() && !auto_leading.unjoined && p.positional_form != "Isolated";
     for (gi, sg) in shaped.iter().enumerate() {
         let up = upright.get(gi).copied().unwrap_or(false);
         let (byte, len, ch) = if replacement.is_some() {
@@ -1042,9 +1047,21 @@ fn shape_segment(
         let last_in_cluster = gi + 1 == n || shaped[gi + 1].cluster != sg.cluster;
         // Tracking follows a letter with its marks: none before a mark in a cluster of its own (a
         // run shaped across styles keeps every character apart).
-        let tracked = last_in_cluster
-            && ch != SOFT_HYPHEN
-            && !shaped.get(gi + 1).is_some_and(|x| src.get(x.cluster..).and_then(|t| t.chars().next()).is_some_and(is_mark));
+        // Nor between two Arabic letters that join: InDesign keeps a joined word together.
+        let tracked_at = |gi: usize, sg: &ShapedGlyph| {
+            ch != SOFT_HYPHEN
+                && !shaped.get(gi + 1).is_some_and(|x| src.get(x.cluster..).and_then(|t| t.chars().next()).is_some_and(is_mark))
+                && !(joined_on && joins_after_cluster(context, &starts, range.start + sg.cluster, range.end))
+        };
+        let tracked = last_in_cluster && tracked_at(gi, sg);
+        // Right-to-left, the letter after this one is the glyph before it: the tracking goes on
+        // that side, so the whole cluster moves with it and the join to the letter before holds.
+        let rtl_track = if sg.rtl && !up && replacement.is_none() {
+            let last = (gi..n).take_while(|&j| shaped[j].cluster == sg.cluster).last().unwrap_or(gi);
+            if tracked_at(last, &shaped[last]) { tracking + manual } else { 0.0 }
+        } else {
+            0.0
+        };
         // Upright: down the line is the shaper's -y, across it (text space -y) its x.
         let mut adv = if up { -(sg.y_advance as f64) * k_v } else { sg.x_advance as f64 * k * hs };
         let (dx, dy) = if up {
@@ -1070,7 +1087,7 @@ fn shape_segment(
             len: if first_in_cluster || replacement.is_some() { len } else { 0 },
             ch,
             adv,
-            dx: dx + mark_x,
+            dx: dx + mark_x + rtl_track,
             dy: dy - mark_y,
             sx: k * hs,
             sy: k * p.v_scale,
@@ -1110,6 +1127,16 @@ fn shape_segment(
             trail: if tracked { tracking } else { 0.0 },
         });
     }
+}
+
+/// Whether the cluster starting at byte `cl` of `text` (ending at the next of `starts`, or at
+/// `end`) ends in an Arabic letter that joins the letter after it (marks skipped).
+fn joins_after_cluster(text: &str, starts: &[usize], cl: usize, end: usize) -> bool {
+    let to = starts.iter().copied().find(|&s| s > cl).unwrap_or(end);
+    // A mark in a cluster of its own (a run shaped across styles) goes with the letter before it.
+    let Some(last) = text.get(..to).and_then(|t| t.chars().rev().find(|c| !is_mark(*c))) else { return false };
+    let next = text.get(to..).and_then(|t| t.chars().find(|c| !is_mark(*c)));
+    (last == '\u{0640}' || crate::joins_next(last)) && next.is_some_and(|c| c == '\u{0640}' || crate::joins_prev(c))
 }
 
 /// `src` cut into runs set upright in vertical text (CJK) and runs that turn with the line, as
