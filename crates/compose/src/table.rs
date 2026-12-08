@@ -1,6 +1,6 @@
 //! Table layout: a table anchored in a story is laid out at its anchor paragraph.
 //!
-//! Column widths are scaled down to fit the text column; each cell's story is composed into its
+//! Column widths are kept (a table wider than the text column runs past it); each cell's story is composed into its
 //! cell (insets applied) with the regular composer; a row is as tall as its tallest single-row
 //! cell (or its fixed height); rows that don't fit continue in the next column / frame, repeating
 //! header (and footer) rows. Rows tied together by row spans never split.
@@ -328,11 +328,10 @@ pub(crate) fn place_table(
     }
     let col_rect = |cur: &Cursor| cur.clip(cols[cur.fi][cur.col.min(cols[cur.fi].len() - 1)]);
     let mut col = col_rect(cur);
-    // Column widths: scaled to fit the measure.
+    // Column widths as set: a table wider than the measure runs past the frame's edge, as in
+    // InDesign (it isn't overset and doesn't shrink).
     let avail = (col.width() - pp.left_indent - pp.right_indent).max(1.0);
-    let natural = table.width();
-    let k = if natural > avail && natural > 0.0 { avail / natural } else { 1.0 };
-    let widths: Vec<f64> = table.columns.iter().map(|c| c.width * k).collect();
+    let widths: Vec<f64> = table.columns.iter().map(|c| c.width).collect();
     let total_w: f64 = widths.iter().sum();
     let x_off = pp.left_indent
         + match pp.align {
@@ -679,8 +678,13 @@ fn boundary_stroke<'a>(
     pattern: Option<&'a CellStroke>,
 ) -> Option<(&'a CellStroke, i32, EdgeSource)> {
     let supplied = |cell: &Cell, side: usize| cell.stroke_defined[side] || cell.border_overrides[side] || cell.stroke_priorities[side] != 0;
+    // Formatting the edge actually has (a cell style's or a local rule, or a native override). A priority
+    // alone isn't a rule: an IDML cell without stroke attributes on a side shares its neighbour's stroke
+    // there (InDesign shows the neighbour's on both cells), so its 1 pt default never wins against one.
+    let formatted = |cell: &Cell, side: usize| cell.stroke_defined[side] || (cell.border_overrides[side] && cell.stroke_priorities[side] == 0);
+    let priority_only = |cell: &Cell, side: usize| !cell.stroke_defined[side] && cell.stroke_priorities[side] != 0;
     let rank =
-        |cell: &Cell, side: usize| (cell.stroke_priorities[side], supplied(cell, side), supplied(cell, side) && cell.strokes[side].is_visible());
+        |cell: &Cell, side: usize| (cell.stroke_priorities[side], formatted(cell, side), formatted(cell, side) && cell.strokes[side].is_visible());
     let (owner, cell, side, outer) = match (before, after) {
         (Some((ao, a)), Some((bo, b))) => {
             // Table patterns supply missing interior edges; cell styles and local edits
@@ -697,7 +701,15 @@ fn boundary_stroke<'a>(
             // unspecified: prefer supplied formatting, then a visible supplied rule.
             // Metadata-free native / legacy cells retain lower/right top/left ownership,
             // including explicit None already stored there by older native editing code.
-            if rank(a, before_side) > rank(b, after_side) { (ao, a, before_side, false) } else { (bo, b, after_side, false) }
+            if priority_only(b, after_side) && formatted(a, before_side) {
+                (ao, a, before_side, false)
+            } else if priority_only(a, before_side) && formatted(b, after_side) {
+                (bo, b, after_side, false)
+            } else if rank(a, before_side) > rank(b, after_side) {
+                (ao, a, before_side, false)
+            } else {
+                (bo, b, after_side, false)
+            }
         }
         (Some((owner, a)), None) => (owner, a, before_side, true),
         (None, Some((owner, b))) => (owner, b, after_side, true),

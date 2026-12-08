@@ -10,7 +10,7 @@ use designcraft_tools::{Action, CanvasLayout, Cursor, Mods, Overlay, PointerEven
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::{EngineError, HistoryEntry, Interaction, Result, Session, record_undo};
+use crate::{EngineError, HistoryEntry, Interaction, Result, Session};
 
 /// Something the UI should do in response to a tool or command.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -272,6 +272,12 @@ impl Session {
         self.with_ctx(view, |s, cx| s.tool.ime_caret(cx)).flatten()
     }
 
+    /// The caret line (canvas space) at the moving end of the text selection, whatever the tool: what
+    /// the view keeps in sight as the caret moves. `None` with no text selection or an overset caret.
+    pub fn text_caret(&mut self, view: ViewInfo) -> Option<(designcraft_geom::Point, designcraft_geom::Point)> {
+        self.with_ctx(view, |_, cx| designcraft_tools::text_caret(cx)).flatten()
+    }
+
     pub fn run_actions(&mut self, actions: Vec<Action>) -> Result<()> {
         for a in actions {
             match a {
@@ -371,7 +377,8 @@ impl Session {
                     st.bump_revision();
                 }
             }
-            record_undo(st, HistoryEntry { label: it.label, doc: it.doc, selection: it.selection });
+            let entry = HistoryEntry { label: it.label, doc: it.doc, selection: it.selection };
+            self.record_undo_entry(entry);
         }
         if let Some((c, p)) = it.preview {
             self.journal.push((c, p));
