@@ -344,7 +344,11 @@ impl Reuse<'_> {
         for (i, (to, from)) in out.frames.iter_mut().zip(&before.frames).enumerate().skip(old.fi) {
             let (lines, decos) = if i == old.fi { (old.lines, old.decos) } else { (0, 0) };
             to.lines.extend(from.lines.get(lines..).unwrap_or_default().iter().map(|l| moved_line(l, plan.bytes, plan.paras)));
-            to.decos.extend(from.decos.get(decos..).unwrap_or_default().iter().cloned());
+            // A decoration's paragraphs move with the lines they are numbered as.
+            to.decos.extend(from.decos.get(decos..).unwrap_or_default().iter().map(|d| crate::Deco {
+                paras: d.paras.as_ref().map(|r| r.start.wrapping_add_signed(plan.paras)..r.end.wrapping_add_signed(plan.paras)),
+                ..d.clone()
+            }));
         }
         out.overset_at = before.overset_at.map(|b| b.wrapping_add_signed(plan.bytes));
         styles.clone_from(&before.styles);

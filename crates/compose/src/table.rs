@@ -514,9 +514,14 @@ fn clip_overset(lay: &CellLayout, clip_height: f64) -> Arc<ComposedStory> {
         frame.lines.truncate(keep);
         frame.objects.retain(|o| o.line < keep);
         frame.tables.retain(|table| table.line < keep);
-        // The rules, shading and borders of paragraphs that are all overset go with them.
+        // The rules, shading and borders of paragraphs that are all overset go with them, and a
+        // rule below with its paragraph's last line.
         let shown: std::collections::BTreeSet<usize> = frame.lines.iter().map(|l| l.para).collect();
-        frame.decos.retain(|d| d.paras.as_ref().is_none_or(|paras| paras.start < paras.end && shown.range(paras.clone()).next().is_some()));
+        let ended: std::collections::BTreeSet<usize> = frame.lines.iter().filter(|l| l.last_in_para).map(|l| l.para).collect();
+        frame.decos.retain(|d| {
+            let among = if d.para_end { &ended } else { &shown };
+            d.paras.as_ref().is_none_or(|paras| paras.start < paras.end && among.range(paras.clone()).next().is_some())
+        });
         frame.notes.retain(|note| keep > 0 && note.rect.y1 <= clip_height + 0.01);
         frame.range.end = frame.lines.last().map_or(frame.range.start, |l| l.range.end);
     }
@@ -1266,6 +1271,32 @@ mod height_tests {
             shown.decos.iter().all(|d| d.rect.y1 <= first.baseline + 1e-6 || d.rect.y1 >= ft.lines[1].baseline),
             "the overset paragraph's rule goes with it"
         );
+    }
+
+    /// A rule below belongs to its paragraph's last line: when only the paragraph's first line
+    /// fits an exact-height row, the rule goes with the overset rest. It stayed, below the cell.
+    #[test]
+    fn a_rule_below_goes_with_its_paragraphs_overset_last_line() {
+        let mut cell = text_cell("xxx xxx xxx xxx xxx xxx", 0.0);
+        let rule = designcraft_doc::Rule { on: true, weight: 1.0, offset: 2.0, ..Default::default() };
+        cell.text.format_paras(0..cell.text.len(), |p| {
+            p.para.rule_below = Some(rule.clone());
+            p.para.rule_above = Some(rule.clone());
+        });
+        let layout = measure(&cell, 92.0);
+        let ft = &layout.text.frames[0];
+        assert!(ft.lines.len() > 1, "the paragraph wraps");
+        let all = ft.decos.len();
+        assert!(ft.decos.iter().any(|d| d.para_end) && ft.decos.iter().any(|d| !d.para_end), "a rule above and a rule below");
+        let mut table = single_table(cell.clone());
+        table.rows[0].mode = RowHeightMode::Exactly;
+        table.rows[0].height = cell.insets[0] + (layout.line_heights[0] + layout.line_heights[1]) / 2.0;
+        let composed = compose_table(table, 200.0);
+        let placed = composed.frames[0].tables[0].cell(0, 0).unwrap();
+        let shown = &placed.text.frames[0];
+        assert!(placed.overset && shown.lines.len() == 1, "only the first line fits: {}", shown.lines.len());
+        assert!(shown.decos.iter().all(|d| !d.para_end), "the rule below goes with the overset last line");
+        assert!(!shown.decos.is_empty() && shown.decos.len() < all, "the rule above stays with the first line");
     }
 
     /// A rule above a later paragraph is drawn between the lines: it counts with its own

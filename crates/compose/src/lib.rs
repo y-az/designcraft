@@ -280,6 +280,9 @@ pub struct Deco {
     /// The paragraphs (story indices, as [`Line::para`]) a rule, shading or border belongs to;
     /// `None` for the frame's own (column rules, the footnote separator).
     pub paras: Option<Range<usize>>,
+    /// A rule below: it goes with its paragraph's last line, where the others go with any of
+    /// their paragraphs' lines.
+    pub para_end: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -3467,7 +3470,7 @@ fn finish_paragraph(input: ParagraphFinishInput<'_>) -> ParagraphFinish {
         let (x0, x1) = if r.column_width { (l.x0, l.x1) } else { (l.x0, l.end_x) };
         let (color, tint) = rule_color(r, below);
         let rect = Rect::new(x0 + r.left_indent, y, x1 - r.right_indent, y + r.weight);
-        ft.decos.extend(rule_decos(doc, r, rect, (color, tint), below).into_iter().map(|d| Deco { paras: Some(pi..pi + 1), ..d }));
+        ft.decos.extend(rule_decos(doc, r, rect, (color, tint), below).into_iter().map(|d| Deco { paras: Some(pi..pi + 1), para_end: true, ..d }));
     }
     // The end of a split block: text after it continues below its deepest sub-column, which
     // are balanced first. A block that ends the story fills its sub-columns in turn.
